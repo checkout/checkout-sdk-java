@@ -92,7 +92,9 @@ public abstract class AbstractCheckoutSdkBuilder<T extends CheckoutApiClient> {
      * Replaces the HTTP client builder the SDK creates. The builder is used as given: the SDK default timeouts
      * (connect 10 seconds, connection request 60 seconds, socket 60 seconds) are not applied to it, so set your own
      * with {@link HttpClientBuilder#setDefaultRequestConfig(RequestConfig)}; without them a request can wait for a
-     * response with no limit. With OAuth, the token requests use the same builder and therefore the same timeouts.
+     * response with no limit. With OAuth, the token requests use the same builder and its timeouts; when it does not
+     * set a positive connect, connection request and socket timeout, a token request is also aborted after 60 seconds
+     * in total (a DNS lookup still running is not interrupted), even when one of the timeouts it sets is longer.
      *
      * @param httpClientBuilder the builder of the HTTP client for the API and OAuth token requests
      * @return this builder
@@ -256,7 +258,7 @@ public abstract class AbstractCheckoutSdkBuilder<T extends CheckoutApiClient> {
     /**
      * The default connect, connection request and socket timeouts of the HTTP client the SDK creates.
      */
-    static RequestConfig defaultTimeouts() {
+    private static RequestConfig defaultTimeouts() {
         return timeouts(DEFAULT_CONNECT_TIMEOUT_MILLIS, DEFAULT_CONNECTION_REQUEST_TIMEOUT_MILLIS,
                 DEFAULT_SOCKET_TIMEOUT_MILLIS);
     }

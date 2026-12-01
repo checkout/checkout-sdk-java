@@ -31,6 +31,10 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static com.checkout.common.CheckoutUtils.validateParams;
@@ -56,7 +60,22 @@ final class OAuthSdkCredentials extends SdkCredentials {
             "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
             "invalid_scope")));
 
+    /**
+     * The longest a token request can take, in milliseconds, when the client configuration does not bound every wait
+     * itself (a connect, connection request or socket timeout that is not positive): 60 seconds. The abort does not
+     * interrupt a DNS lookup that is still running.
+     */
+    private static final long TOKEN_REQUEST_DEADLINE_MILLIS = 60_000;
+
+    /**
+     * Aborts the token requests that reach their deadline. At most one daemon thread, shared by every instance, which
+     * ends 5 seconds after the last pending deadline.
+     */
+    private static final ScheduledThreadPoolExecutor DEADLINES = deadlineScheduler();
+
     private final URI authorizationUri;
+    private final long tokenRequestDeadlineMillis;
+    private final ScheduledExecutorService deadlines;
     private final String clientId;
     private final String clientSecret;
     private final Set<OAuthScope> scopes;
@@ -81,6 +100,33 @@ final class OAuthSdkCredentials extends SdkCredentials {
                         final String clientId,
                         final String clientSecret,
                         final Set<OAuthScope> scopes) {
+        this(httpClientBuilder, authorizationUri, clientId, clientSecret, scopes, TOKEN_REQUEST_DEADLINE_MILLIS);
+    }
+
+    /**
+     * Creates the credentials with the given token request deadline. Package-private so tests can use a short bound
+     * on the same path.
+     */
+    OAuthSdkCredentials(final HttpClientBuilder httpClientBuilder,
+                        final URI authorizationUri,
+                        final String clientId,
+                        final String clientSecret,
+                        final Set<OAuthScope> scopes,
+                        final long tokenRequestDeadlineMillis) {
+        this(httpClientBuilder, authorizationUri, clientId, clientSecret, scopes, tokenRequestDeadlineMillis, DEADLINES);
+    }
+
+    /**
+     * Creates the credentials with the given token request deadline and the scheduler that runs it. Package-private
+     * so a test can read the pending deadlines of its own scheduler.
+     */
+    OAuthSdkCredentials(final HttpClientBuilder httpClientBuilder,
+                        final URI authorizationUri,
+                        final String clientId,
+                        final String clientSecret,
+                        final Set<OAuthScope> scopes,
+                        final long tokenRequestDeadlineMillis,
+                        final ScheduledExecutorService deadlines) {
         super(PlatformType.DEFAULT_OAUTH);
         validateParams("httpClientBuilder", httpClientBuilder, "authorizationUri", authorizationUri,
                 "clientId", clientId, "clientSecret", clientSecret, "scopes", scopes);
@@ -90,6 +136,8 @@ final class OAuthSdkCredentials extends SdkCredentials {
         this.clientSecret = clientSecret;
         this.scopes = scopes;
         this.serializer = new GsonSerializer();
+        this.tokenRequestDeadlineMillis = tokenRequestDeadlineMillis;
+        this.deadlines = deadlines;
     }
 
     /**
@@ -134,7 +182,8 @@ final class OAuthSdkCredentials extends SdkCredentials {
             return accessToken;
         }
         final HttpPost httpPost = new HttpPost(authorizationUri);
-        httpPost.setConfig(withoutRedirects(client));
+        final RequestConfig requestConfig = withoutRedirects(client);
+        httpPost.setConfig(requestConfig);
         httpPost.setHeader(HttpHeaders.CONTENT_TYPE, ContentType.APPLICATION_FORM_URLENCODED.getMimeType());
         try {
             final List<NameValuePair> data = Arrays.asList(
@@ -147,6 +196,10 @@ final class OAuthSdkCredentials extends SdkCredentials {
             throw new CheckoutException("failed to encode oAuth URI");
         }
         log.debug("requesting OAuth token using client_credentials flow");
+        // A client that does not bound every wait gets a deadline for the whole request; its own timeouts, including
+        // a socket timeout set through a SocketConfig, still apply and end the request first when they are shorter.
+        final ScheduledFuture<?> deadline = boundsEveryWait(requestConfig) ? null
+                : deadlines.schedule(httpPost::abort, tokenRequestDeadlineMillis, TimeUnit.MILLISECONDS);
         try (final CloseableHttpResponse response = client.execute(httpPost)) {
             final int statusCode = response.getStatusLine().getStatusCode();
             final String json = readBody(response);
@@ -183,12 +236,46 @@ final class OAuthSdkCredentials extends SdkCredentials {
             throw new CheckoutAuthorizationException(INVALID_TOKEN_RESPONSE);
         } catch (final IOException e) {
             throw new CheckoutAuthorizationException("OAuth client_credentials authentication failed", e);
+        } finally {
+            if (deadline != null) {
+                deadline.cancel(false);
+            }
         }
 
     }
 
     /**
+     * Whether the connect, connection request and socket timeouts are all positive, so the client bounds every wait
+     * of the request itself.
+     */
+    private static boolean boundsEveryWait(final RequestConfig config) {
+        return config.getConnectTimeout() > 0
+                && config.getConnectionRequestTimeout() > 0
+                && config.getSocketTimeout() > 0;
+    }
+
+    /**
+     * The scheduler of the token request deadlines: one daemon thread without a context class loader that ends 5
+     * seconds after the last pending deadline, so it does not outlive a redeployed application; cancelled deadlines
+     * removed at once. Package-private so a test can create its own with the same settings.
+     */
+    static ScheduledThreadPoolExecutor deadlineScheduler() {
+        final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, runnable -> {
+            final Thread thread = new Thread(runnable, "checkout-sdk-oauth-token-deadline");
+            thread.setDaemon(true);
+            thread.setContextClassLoader(null);
+            return thread;
+        });
+        scheduler.setRemoveOnCancelPolicy(true);
+        scheduler.setKeepAliveTime(5, TimeUnit.SECONDS);
+        scheduler.allowCoreThreadTimeOut(true);
+        return scheduler;
+    }
+
+    /**
      * Reads the token endpoint response body. A body that cannot be read or decoded is an invalid token response.
+     * A token request aborted at its deadline while the body is being read also ends here, as an invalid token
+     * response without a cause.
      */
     private static String readBody(final CloseableHttpResponse response) {
         if (response.getEntity() == null) {

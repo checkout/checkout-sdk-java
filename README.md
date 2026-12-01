@@ -487,10 +487,14 @@ OAuth, for the token requests:
 - **Connection request timeout**: 60 seconds to get a connection from the pool.
 - **Socket timeout**: 60 seconds without data from the server (between two packets, not a limit on the whole request).
 
-A request that times out no longer waits with no limit. It is reported like any other transport failure, with the
-default status of the transport configuration: with the default one it fails with a `CheckoutApiException` with status
-400; a `transportConfiguration(...)` with a 2xx default status returns an empty response instead. A builder passed to
-`httpClientBuilder(...)` is used as given, without these defaults, so set the timeouts you need on it:
+A request that times out no longer waits with no limit. A token request fails with a `CheckoutAuthorizationException`.
+An API request is reported like any other transport failure, with the default status of the transport configuration:
+with the default one it fails with a `CheckoutApiException` with status 400; a `transportConfiguration(...)` with a 2xx
+default status returns an empty response instead. A builder passed to `httpClientBuilder(...)` is used as given, without
+these defaults, so set the timeouts you need on it. With OAuth, the token requests use your timeouts too; when your
+builder does not set a positive connect, connection request and socket timeout with `setDefaultRequestConfig`, a token
+request is also aborted after 60 seconds in total (a DNS lookup still running is not interrupted), even when one of the
+timeouts you set is longer. Set all three to bound the token requests with your own values:
 
 ```java
 final RequestConfig timeouts = RequestConfig.custom()
