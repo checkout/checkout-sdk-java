@@ -5,7 +5,6 @@ import com.checkout.common.AccountHolderIdentificationType;
 import com.checkout.common.Address;
 import com.checkout.common.CountryCode;
 import com.checkout.common.Currency;
-import com.checkout.common.MarketplaceData;
 import com.checkout.payments.request.PaymentRequest;
 import com.checkout.payments.request.source.RequestCardSource;
 import com.checkout.payments.sender.PaymentIndividualSender;
@@ -63,7 +62,6 @@ class OAuthTestIT extends SandboxTestFixture {
                 .amount(10L)
                 .currency(Currency.EUR)
                 .processingChannelId("pc_a6dabcfa2o3ejghb3sjuotdzzy")
-                .marketplace(MarketplaceData.builder().subEntityId("ent_ocw5i74vowfg2edpy66izhts2u").build())
                 .build();
 
         assertNotNull(blocking(() -> checkoutApi.paymentsClient().requestPayment(request)));
