@@ -478,6 +478,40 @@ missing or invalid URI fails `build()` with a `CheckoutArgumentException` that n
 
 The SDK allows you to customize the underlying HTTP client and executor configurations to meet your specific needs, such as custom connection pooling, proxy settings, timeout configurations, or multithreaded operations.
 
+### Default timeouts
+
+When no `HttpClientBuilder` is given, the SDK creates one with these timeouts, used for the API requests and, with
+OAuth, for the token requests:
+
+- **Connect timeout**: 10 seconds to open the connection.
+- **Connection request timeout**: 60 seconds to get a connection from the pool.
+- **Socket timeout**: 60 seconds without data from the server (between two packets, not a limit on the whole request).
+
+A request that times out no longer waits with no limit. A token request fails with a `CheckoutAuthorizationException`.
+An API request is reported like any other transport failure, with the default status of the transport configuration:
+with the default one it fails with a `CheckoutApiException` with status 400; a `transportConfiguration(...)` with a 2xx
+default status returns an empty response instead. A builder passed to `httpClientBuilder(...)` is used as given, without
+these defaults, so set the timeouts you need on it. With OAuth, the token requests use your timeouts too; when your
+builder does not set a positive connect, connection request and socket timeout with `setDefaultRequestConfig`, a token
+request is also aborted after 60 seconds in total (a DNS lookup still running is not interrupted), even when one of the
+timeouts you set is longer. Set all three to bound the token requests with your own values:
+
+```java
+final RequestConfig timeouts = RequestConfig.custom()
+        .setConnectTimeout(5_000)            // milliseconds
+        .setConnectionRequestTimeout(5_000)
+        .setSocketTimeout(30_000)
+        .build();
+
+final CheckoutApi checkoutApi = CheckoutSdk.builder()
+        .staticKeys()
+        .secretKey("secret_key")
+        .environment(Environment.PRODUCTION)  // required
+        .environmentSubdomain("subdomain") // required, Merchant-specific DNS name, the first 8 characters of your client ID
+        .httpClientBuilder(HttpClientBuilder.create().setDefaultRequestConfig(timeouts))
+        .build();
+```
+
 ### Basic HttpClient Configuration
 
 You can provide your own `HttpClientBuilder` to customize HTTP connection properties:
@@ -485,7 +519,12 @@ You can provide your own `HttpClientBuilder` to customize HTTP connection proper
 ```java
 final HttpClientBuilder customHttpClient = HttpClientBuilder.create()
         .setProxy(HttpHost.create("https://proxy"))
-        .setConnectionTimeToLive(3, TimeUnit.SECONDS);
+        .setConnectionTimeToLive(3, TimeUnit.SECONDS)
+        .setDefaultRequestConfig(RequestConfig.custom()   // a builder you pass gets no default timeouts
+                .setConnectTimeout(10_000)
+                .setConnectionRequestTimeout(60_000)
+                .setSocketTimeout(60_000)
+                .build());
 
 final CheckoutApi checkoutApi = CheckoutSdk.builder()
         .staticKeys()
@@ -521,7 +560,12 @@ final HttpClientBuilder multithreadedHttpClient = HttpClientBuilder.create()
         .setMaxConnTotal(200)                             // Maximum total connections
         .setMaxConnPerRoute(100)                          // Maximum connections per route/destination
         .setConnectionTimeToLive(60, TimeUnit.SECONDS)    // Connection time-to-live
-        .evictIdleConnections(30, TimeUnit.SECONDS);      // Evict idle connections after 30 seconds
+        .evictIdleConnections(30, TimeUnit.SECONDS)       // Evict idle connections after 30 seconds
+        .setDefaultRequestConfig(RequestConfig.custom()   // a builder you pass gets no default timeouts
+                .setConnectTimeout(10_000)
+                .setConnectionRequestTimeout(60_000)
+                .setSocketTimeout(60_000)
+                .build());
 
 // Configure a fixed thread pool executor
 final Executor multithreadedExecutor = Executors.newFixedThreadPool(100);
@@ -538,7 +582,7 @@ final CheckoutApi checkoutApi = CheckoutSdk.builder()
 **Configuration Options Explained:**
 
 - **`executor(Executor)`**: Configures the executor service for handling asynchronous operations. Default is `ForkJoinPool.commonPool()`.
-- **`httpClientBuilder(HttpClientBuilder)`**: Configures the Apache HttpClient settings. Default is `HttpClientBuilder.create()`.
+- **`httpClientBuilder(HttpClientBuilder)`**: Configures the Apache HttpClient settings. Default is `HttpClientBuilder.create()` with the [default timeouts](#default-timeouts); a builder you pass is used without them.
 
 **Common HttpClient Settings:**
 
@@ -549,6 +593,7 @@ final CheckoutApi checkoutApi = CheckoutSdk.builder()
 - **`setProxy(HttpHost)`**: Configure HTTP proxy server
 - **`setDefaultConnectionConfig(ConnectionConfig)`**: Set default connection configuration
 - **`setDefaultSocketConfig(SocketConfig)`**: Set socket configuration including timeouts
+- **`setDefaultRequestConfig(RequestConfig)`**: Set the connect, connection request and socket timeouts of each request
 
 ## Advanced Customization for Different Throughput Requirements
 
