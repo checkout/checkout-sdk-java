@@ -6,6 +6,7 @@ import com.checkout.common.AccountHolderType;
 import com.checkout.common.Address;
 import com.checkout.common.CountryCode;
 import com.checkout.common.Currency;
+import com.checkout.common.MarketplaceData;
 import com.checkout.common.PaymentSourceType;
 import com.checkout.common.Phone;
 import com.checkout.payments.AuthorizationType;
@@ -232,6 +233,22 @@ class PaymentRequestSerializationTest {
         assertEquals("https://example.com/success", deserialized.getSuccessUrl());
         assertEquals("https://example.com/failure", deserialized.getFailureUrl());
         assertEquals(Boolean.TRUE, deserialized.getCapture());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void shouldKeepSerializingDeprecatedMarketplace() {
+        final PaymentRequest request = PaymentRequest.builder()
+                .currency(Currency.EUR)
+                .marketplace(MarketplaceData.builder().subEntityId("ent_w4jelhppmfiufdnatam37wrfc4").build())
+                .build();
+
+        final String json = serializer.toJson(request);
+
+        assertEquals("{\"currency\":\"EUR\",\"payment_type\":\"Regular\","
+                + "\"marketplace\":{\"sub_entity_id\":\"ent_w4jelhppmfiufdnatam37wrfc4\"},\"metadata\":{}}", json);
+        assertEquals("ent_w4jelhppmfiufdnatam37wrfc4",
+                serializer.fromJson(json, PaymentRequest.class).getMarketplace().getSubEntityId());
     }
 
     @Test

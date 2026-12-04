@@ -199,11 +199,11 @@ public final class GetPaymentResponse extends Resource {
     private String paymentIp;
 
     /**
-     * Not part of the get payment details schema in the API reference.
+     * The marketplace data of the payment. Not part of the API specification.
      * [Optional]
      *
-     * @deprecated This property will be removed in the future, and should be used
-     * {@link GetPaymentResponse#amountAllocations} instead
+     * @deprecated Not part of the API specification. Use {@link GetPaymentResponse#amountAllocations}
+     * instead. This property will be removed in the next major version.
      */
     @Deprecated
     private MarketplaceData marketplace;

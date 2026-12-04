@@ -227,9 +227,12 @@ public final class PaymentRequest {
     private PaymentRecipient recipient;
 
     /**
-     * The marketplace data for the payment. No longer in the API specification.
+     * The marketplace data for the payment. Not part of the API specification: the API rejects a payment
+     * request that carries it (422 marketplace_not_supported).
      * [Optional]
-     * @deprecated Use {@link PaymentRequest#amountAllocations} instead.
+     *
+     * @deprecated Not part of the API specification and rejected by the API (422 marketplace_not_supported). Use
+     * {@link PaymentRequest#amountAllocations} instead. This property will be removed in the next major version.
      */
     @Deprecated
     private MarketplaceData marketplace;

@@ -3,9 +3,9 @@ package com.checkout;
 import com.checkout.common.AccountHolderIdentification;
 import com.checkout.common.AccountHolderIdentificationType;
 import com.checkout.common.Address;
+import com.checkout.common.AmountAllocations;
 import com.checkout.common.CountryCode;
 import com.checkout.common.Currency;
-import com.checkout.common.MarketplaceData;
 import com.checkout.payments.request.PaymentRequest;
 import com.checkout.payments.request.source.RequestCardSource;
 import com.checkout.payments.sender.PaymentIndividualSender;
@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Collections;
 import java.util.UUID;
 
 import static java.net.URI.create;
@@ -63,7 +64,13 @@ class OAuthTestIT extends SandboxTestFixture {
                 .amount(10L)
                 .currency(Currency.EUR)
                 .processingChannelId("pc_a6dabcfa2o3ejghb3sjuotdzzy")
-                .marketplace(MarketplaceData.builder().subEntityId("ent_ocw5i74vowfg2edpy66izhts2u").build())
+                // The OAuth client's entity must allocate the payment to a sub-entity; the sandbox refuses
+                // the former marketplace object (marketplace_not_supported) and a payment without an
+                // allocation (amount_allocations_required).
+                .amountAllocations(Collections.singletonList(AmountAllocations.builder()
+                        .id("ent_ocw5i74vowfg2edpy66izhts2u")
+                        .amount(10L)
+                        .build()))
                 .build();
 
         assertNotNull(blocking(() -> checkoutApi.paymentsClient().requestPayment(request)));
