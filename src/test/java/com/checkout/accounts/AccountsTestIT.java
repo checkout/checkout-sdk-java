@@ -523,7 +523,7 @@ class AccountsTestIT extends SandboxTestFixture {
     // schema 2.0 since 2026-12-11.
     private String createTestEntity() {
         final OnboardEntityResponse entityResponse = blocking(() -> accountsApi().accountsClient()
-                .createEntity(buildCompanyEntityV3(RandomStringUtils.random(15, true, true))));
+                .createEntity(buildCompanyEntityV3(RandomStringUtils.secure().nextAlphanumeric(15))));
         assertNotNull(entityResponse);
         assertNotNull(entityResponse.getId());
         return entityResponse.getId();
