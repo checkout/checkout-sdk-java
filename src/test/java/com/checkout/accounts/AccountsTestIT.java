@@ -113,6 +113,7 @@ class AccountsTestIT extends SandboxTestFixture {
         validateFileDetailsResponseForEntity(detailsResponse, uploadResponse.getId());
     }
 
+    @Disabled("The sandbox answers 422 request_not_supported to onboarding on schema 2.0; covered on 3.0 by shouldCreateAndRetrievePaymentInstrumentV3")
     @Test
     void shouldCreateAndRetrievePaymentInstrument() throws URISyntaxException {
         final CheckoutApi checkoutApi = getAccountsCheckoutApi();
@@ -515,71 +516,14 @@ class AccountsTestIT extends SandboxTestFixture {
 
     // Common methods
 
-    // Sub-entities created here are onboarded against the Accounts API v2.0 schema (flat
-    // `company.representatives[]` details rather than the v3.0 nested `individual`), so they must go
-    // through the accounts-scoped OAuth client: that is the one whose platform is provisioned for the
-    // v2.0 schema. The default OAuth client rejects the same payload with
-    // 422 company_representatives_0_invalid, and sub-entities are scoped to the platform that created
-    // them, so every follow-up call (members, reserve rules, files) has to reuse the same client or it
-    // comes back 404.
+    // Sub-entities created here are onboarded on the Accounts API schema 3.0 (the SDK default),
+    // through the accounts-scoped OAuth client: sub-entities are scoped to the platform that created
+    // them, so every follow-up call (members, reserve rules, files) reuses the same client or it
+    // comes back 404. The sandbox answers 422 request_not_supported to an onboarding request on
+    // schema 2.0 since 2026-12-11.
     private String createTestEntity() {
-        final String randomReference = RandomStringUtils.random(15, true, true);
-        final OnboardEntityRequest entityRequest = OnboardEntityRequest.builder()
-                .reference(randomReference)
-                .contactDetails(ContactDetails.builder()
-                        .phone(buildAccountPhone())
-                        .emailAddresses(EntityEmailAddresses.builder()
-                                .primary(generateRandomEmail())
-                                .build())
-                        .build())
-                .profile(buildProfile())
-                .company(Company.builder()
-                        .businessRegistrationNumber("01234567")
-                        .legalName("Reserve Rules Test Inc.")
-                        .tradingName("Reserve Rules Test")
-                        .principalAddress(TestHelper.createAddress())
-                        .registeredAddress(TestHelper.createAddress())
-                        .representatives(Collections.singletonList(Representative.builder()
-                                // The nested `individual` shape, not the flat
-                                // firstName/lastName/address fields. Established against the
-                                // sandbox on 2026-09-29: the flat shape is rejected with 422
-                                // company_representatives_0_invalid on BOTH schema 2.0 and 3.0,
-                                // while this nested shape returns 201 on both. The swagger agrees:
-                                // representatives.items is a oneOf whose "Person of Interest"
-                                // variant requires `individual` and `roles`, with `individual`
-                                // requiring first_name, last_name, date_of_birth, place_of_birth
-                                // and address. buildCompanyEntity already used this shape; these
-                                // two fixtures had been left on the flat one.
-                                .individual(RepresentativeIndividual.builder()
-                                        .firstName("John")
-                                        .lastName("Doe")
-                                        .dateOfBirth(DateOfBirth.builder()
-                                                .day(5)
-                                                .month(6)
-                                                .year(1995)
-                                                .build())
-                                        .placeOfBirth(PlaceOfBirth.builder()
-                                                .country(CountryCode.GB)
-                                                .build())
-                                        .address(TestHelper.createAddress())
-                                        .build())
-                                // Role coverage is validated across the representative set: a set
-                                // without an authorised_signatory, a director and a control_person
-                                // is rejected with the corresponding *_required error codes.
-                                .roles(Arrays.asList(EntityRoles.UBO,
-                                        EntityRoles.AUTHORISED_SIGNATORY,
-                                        EntityRoles.DIRECTOR,
-                                        EntityRoles.CONTROL_PERSON))
-                                .build()))
-                        .financialDetails(EntityFinancialDetails.builder()
-                                .annualProcessingVolume(120000L)
-                                .averageTransactionValue(10000L)
-                                .highestTransactionValue(2500L)
-                                .build())
-                        .build())
-                .build();
-
-        final OnboardEntityResponse entityResponse = blocking(() -> accountsApi().accountsClient().createEntity(entityRequest, "2.0"));
+        final OnboardEntityResponse entityResponse = blocking(() -> accountsApi().accountsClient()
+                .createEntity(buildCompanyEntityV3(RandomStringUtils.random(15, true, true))));
         assertNotNull(entityResponse);
         assertNotNull(entityResponse.getId());
         return entityResponse.getId();
