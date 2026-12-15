@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -37,6 +38,12 @@ import org.apache.http.HttpRequestInterceptor;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -360,6 +367,33 @@ class OAuthSdkCredentialsConcurrencyTest {
 
     @Test
     void shouldReplaceATokenRequestThatOutlivesTheBound() throws Exception {
+        final List<String> warnings = Collections.synchronizedList(new ArrayList<>());
+        final AbstractAppender appender = new AbstractAppender("capture", null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(final LogEvent event) {
+                if (event.getLevel() == Level.WARN) {
+                    warnings.add(event.getMessage().getFormattedMessage());
+                }
+            }
+        };
+        appender.start();
+        final Logger renewalLogger = (Logger) LogManager.getLogger(OAuthTokenRenewal.class);
+        renewalLogger.addAppender(appender);
+        try {
+            replaceATokenRequestThatOutlivesTheBound();
+        } finally {
+            renewalLogger.removeAppender(appender);
+            appender.stop();
+        }
+
+        assertEquals(1, warnings.size(), "one warning for the aborted token request: " + warnings);
+        assertEquals("OAuth token request reached its deadline and was aborted; a new token request is sent",
+                warnings.get(0));
+        assertFalse(warnings.get(0).contains(CLIENT_SECRET));
+        assertFalse(warnings.get(0).contains("tok_"));
+    }
+
+    private void replaceATokenRequestThatOutlivesTheBound() throws Exception {
         try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
             final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
             final RequestConfig timeouts = RequestConfig.custom().setConnectTimeout(5000)

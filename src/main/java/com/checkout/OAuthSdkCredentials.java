@@ -107,7 +107,7 @@ final class OAuthSdkCredentials extends SdkCredentials {
      * The token request in flight, shared by every caller that needs a new token while it runs, or {@code null}.
      * Guarded by {@link #renewalLock}.
      */
-    private Renewal renewal;
+    private OAuthTokenRenewal renewal;
 
     /**
      * Creates the credentials. No token is requested until {@link #initOAuthAccess()} or the first request.
@@ -210,8 +210,8 @@ final class OAuthSdkCredentials extends SdkCredentials {
             log.debug("Using cached OAuth token");
             return cached;
         }
-        final Renewal shared;
-        final Renewal replaced;
+        final OAuthTokenRenewal shared;
+        final OAuthTokenRenewal replaced;
         final boolean sender;
         final long waitNanos;
         synchronized (renewalLock) {
@@ -230,7 +230,7 @@ final class OAuthSdkCredentials extends SdkCredentials {
                 // No renewal, or one still running past the deadline: its waiters have given up, so it is aborted
                 // (giving its connection back) and this caller sends a new request.
                 replaced = renewal;
-                shared = new Renewal(now, new HttpPost(authorizationUri));
+                shared = new OAuthTokenRenewal(now, new HttpPost(authorizationUri));
                 renewal = shared;
                 sender = true;
                 waitNanos = 0;
@@ -253,7 +253,7 @@ final class OAuthSdkCredentials extends SdkCredentials {
      *                                        a connection manager) throws one; an {@link Error}, or a checked exception
      *                                        such a component throws without declaring it, is also passed on unchanged
      */
-    private OAuthAccessToken renew(final Renewal shared, final Renewal replaced) {
+    private OAuthAccessToken renew(final OAuthTokenRenewal shared, final OAuthTokenRenewal replaced) {
         OAuthAccessToken token = null;
         Throwable failure = null;
         try {
@@ -288,7 +288,7 @@ final class OAuthSdkCredentials extends SdkCredentials {
      * @param shared the renewal that ended
      * @param token  its token, or {@code null} when it failed
      */
-    private void endRenewal(final Renewal shared, final OAuthAccessToken token) {
+    private void endRenewal(final OAuthTokenRenewal shared, final OAuthAccessToken token) {
         synchronized (renewalLock) {
             if (renewal == shared) {
                 renewal = null;
@@ -334,7 +334,7 @@ final class OAuthSdkCredentials extends SdkCredentials {
      * @return the access token
      * @throws CheckoutAuthorizationException if the token request fails or the token response is invalid
      */
-    private OAuthAccessToken requestAccessToken(final Renewal renewal) {
+    private OAuthAccessToken requestAccessToken(final OAuthTokenRenewal renewal) {
         final HttpPost httpPost = renewal.request;
         final RequestConfig requestConfig = withoutRedirects(client);
         httpPost.setConfig(requestConfig);
@@ -569,53 +569,6 @@ final class OAuthSdkCredentials extends SdkCredentials {
      */
     OAuthAccessToken getOAuthAccessToken() {
         return accessToken;
-    }
-
-    /**
-     * One token request and the callers waiting for its result.
-     */
-    private static final class Renewal {
-
-        /**
-         * The token, or the failure, of the request.
-         */
-        final CompletableFuture<OAuthAccessToken> result = new CompletableFuture<>();
-
-        /**
-         * When the renewal started, from {@link System#nanoTime()}.
-         */
-        final long startNanos;
-
-        /**
-         * The token request, created with the renewal so a replacing caller can always abort it. Aborted before it is
-         * sent, it fails at once when executed.
-         */
-        final HttpPost request;
-
-        /**
-         * Creates the renewal.
-         *
-         * @param startNanos when it starts, from {@link System#nanoTime()}
-         * @param request    its token request, not sent yet
-         */
-        Renewal(final long startNanos, final HttpPost request) {
-            this.startNanos = startNanos;
-            this.request = request;
-        }
-
-        /**
-         * Aborts the request, so it gives its connection back. A runtime exception of the abort (for example from a
-         * custom connection manager) is ignored, so it does not stop the new request; anything else ends the new
-         * renewal like a failed token request.
-         */
-        void abort() {
-            try {
-                request.abort();
-            } catch (final RuntimeException e) {
-                log.debug("Abort of a replaced OAuth token request failed: {}", e.getClass().getName());
-            }
-        }
-
     }
 
     /**
