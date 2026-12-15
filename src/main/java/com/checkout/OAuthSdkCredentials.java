@@ -31,10 +31,13 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 import static com.checkout.common.CheckoutUtils.validateParams;
@@ -51,6 +54,7 @@ final class OAuthSdkCredentials extends SdkCredentials {
     private static final String INVALID_AUTHORIZATION_URI = "OAuth authorization URI is invalid";
     private static final String TOKEN_REQUEST_FAILED = "OAuth token request failed with status ";
     private static final String INVALID_TOKEN_RESPONSE = "OAuth token response is invalid";
+    private static final String AUTHENTICATION_FAILED = "OAuth client_credentials authentication failed";
     private static final String AUTHENTICATION_FAILED_WITH_ERROR = "OAuth client_credentials authentication failed with error: %s";
 
     /**
@@ -63,7 +67,9 @@ final class OAuthSdkCredentials extends SdkCredentials {
     /**
      * The longest a token request can take, in milliseconds, when the client configuration does not bound every wait
      * itself (a connect, connection request or socket timeout that is not positive): 60 seconds. The abort does not
-     * interrupt a DNS lookup that is still running.
+     * interrupt a DNS lookup that is still running. Whatever the client configuration, it is also the longest a caller
+     * waits for the token request of another caller, counted from when that request started; a request still running
+     * after it is aborted by the next caller that needs a token.
      */
     private static final long TOKEN_REQUEST_DEADLINE_MILLIS = 60_000;
 
@@ -74,6 +80,10 @@ final class OAuthSdkCredentials extends SdkCredentials {
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlineScheduler();
 
     private final URI authorizationUri;
+    /**
+     * The token request deadline in milliseconds: the abort of a token request whose client does not bound every
+     * wait, and the longest a caller waits for the token request of another caller.
+     */
     private final long tokenRequestDeadlineMillis;
     private final ScheduledExecutorService deadlines;
     private final String clientId;
@@ -83,7 +93,21 @@ final class OAuthSdkCredentials extends SdkCredentials {
     private CloseableHttpClient client;
     private GsonSerializer serializer;
 
-    private OAuthAccessToken accessToken;
+    /**
+     * The cached token. Read without a lock; written under {@link #renewalLock}.
+     */
+    private volatile OAuthAccessToken accessToken;
+
+    /**
+     * Guards {@link #renewal} and the writes of {@link #accessToken}. Never held during a token request.
+     */
+    private final Object renewalLock = new Object();
+
+    /**
+     * The token request in flight, shared by every caller that needs a new token while it runs, or {@code null}.
+     * Guarded by {@link #renewalLock}.
+     */
+    private Renewal renewal;
 
     /**
      * Creates the credentials. No token is requested until {@link #initOAuthAccess()} or the first request.
@@ -104,8 +128,8 @@ final class OAuthSdkCredentials extends SdkCredentials {
     }
 
     /**
-     * Creates the credentials with the given token request deadline. Package-private so tests can use a short bound
-     * on the same path.
+     * Creates the credentials with the given token request deadline, which is also the bound of a caller waiting for
+     * another caller's token request. Package-private so tests can use a short bound on the same path.
      */
     OAuthSdkCredentials(final HttpClientBuilder httpClientBuilder,
                         final URI authorizationUri,
@@ -171,17 +195,134 @@ final class OAuthSdkCredentials extends SdkCredentials {
     }
 
     /**
-     * Returns the cached token while it is valid, otherwise requests a new one.
+     * Returns the cached token while it is valid, without waiting. Otherwise one caller sends the token request and
+     * the callers that arrive while it runs wait for its result, failure included, until the token request deadline
+     * counted from when that request started, or until interrupted. The next call after a failure sends a new
+     * request; the next call after that deadline, while the request still runs, aborts it and sends a new one.
      *
+     * @return the access token
+     * @throws CheckoutAuthorizationException if the token request fails, the token response is invalid, or the wait
+     *                                        for another caller's token request ends without a token
+     */
+    private OAuthAccessToken getAccessToken() {
+        final OAuthAccessToken cached = accessToken;
+        if (cached != null && cached.isValid()) {
+            log.debug("Using cached OAuth token");
+            return cached;
+        }
+        final Renewal shared;
+        final Renewal replaced;
+        final boolean sender;
+        final long waitNanos;
+        synchronized (renewalLock) {
+            final OAuthAccessToken current = accessToken;
+            if (current != null && current.isValid()) {
+                return current;
+            }
+            final long now = System.nanoTime();
+            final long boundNanos = TimeUnit.MILLISECONDS.toNanos(tokenRequestDeadlineMillis);
+            if (renewal != null && now - renewal.startNanos < boundNanos) {
+                shared = renewal;
+                replaced = null;
+                sender = false;
+                waitNanos = shared.startNanos + boundNanos - now;
+            } else {
+                // No renewal, or one still running past the deadline: its waiters have given up, so it is aborted
+                // (giving its connection back) and this caller sends a new request.
+                replaced = renewal;
+                shared = new Renewal(now, new HttpPost(authorizationUri));
+                renewal = shared;
+                sender = true;
+                waitNanos = 0;
+            }
+        }
+        return sender ? renew(shared, replaced) : awaitRenewal(shared.result, waitNanos);
+    }
+
+    /**
+     * Sends the token request without holding the lock, caches the token, and hands the result or the failure to the
+     * callers waiting on {@code shared}. The renewal is cleared, when it is still the current one, before it is
+     * completed, so the next call after a failure sends a new request.
+     *
+     * @param shared   the renewal this caller started
+     * @param replaced the renewal it replaced, still running past the deadline, whose request is aborted first; or
+     *                 {@code null}
+     * @return the new access token
+     * @throws CheckoutAuthorizationException if the token request fails or the token response is invalid
+     */
+    private OAuthAccessToken renew(final Renewal shared, final Renewal replaced) {
+        final OAuthAccessToken token;
+        try {
+            if (replaced != null) {
+                replaced.abort();
+            }
+            token = requestAccessToken(shared);
+        } catch (final Throwable e) {
+            // Any throwable, a checked one thrown by a client interceptor or connection manager included, ends the
+            // renewal, so its waiters are released and the next call sends a new request.
+            endRenewal(shared, null);
+            shared.result.completeExceptionally(e);
+            throw e;
+        }
+        endRenewal(shared, token);
+        shared.result.complete(token);
+        return token;
+    }
+
+    /**
+     * Clears the renewal and caches its token, when there is one, if it is still the current renewal: a renewal that
+     * was replaced changes nothing.
+     *
+     * @param shared the renewal that ended
+     * @param token  its token, or {@code null} when it failed
+     */
+    private void endRenewal(final Renewal shared, final OAuthAccessToken token) {
+        synchronized (renewalLock) {
+            if (renewal == shared) {
+                renewal = null;
+                if (token != null) {
+                    accessToken = token;
+                }
+            }
+        }
+    }
+
+    /**
+     * Waits for another caller's token request, at most {@code waitNanos}: what is left of the token request deadline
+     * counted from when that request started. A failed request is reported with its own message; a wait that times
+     * out or is interrupted (the interrupt status is kept) is reported with a fixed message and no cause.
+     *
+     * @param shared    the renewal another caller started
+     * @param waitNanos the longest wait, in nanoseconds
+     * @return the access token of that renewal
+     * @throws CheckoutAuthorizationException if that renewal fails, or the wait times out or is interrupted
+     */
+    private OAuthAccessToken awaitRenewal(final CompletableFuture<OAuthAccessToken> shared, final long waitNanos) {
+        try {
+            return shared.get(waitNanos, TimeUnit.NANOSECONDS);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CheckoutAuthorizationException(AUTHENTICATION_FAILED);
+        } catch (final TimeoutException e) {
+            throw new CheckoutAuthorizationException(AUTHENTICATION_FAILED);
+        } catch (final ExecutionException e) {
+            final Throwable failure = e.getCause();
+            if (failure instanceof CheckoutAuthorizationException) {
+                throw new CheckoutAuthorizationException(failure.getMessage(), failure);
+            }
+            throw new CheckoutAuthorizationException(AUTHENTICATION_FAILED);
+        }
+    }
+
+    /**
+     * Sends one token request and returns the new token.
+     *
+     * @param renewal the renewal whose request is sent; a replacing caller can abort it
      * @return the access token
      * @throws CheckoutAuthorizationException if the token request fails or the token response is invalid
      */
-    private synchronized OAuthAccessToken getAccessToken() {
-        if (accessToken != null && accessToken.isValid()) {
-            log.debug("Using cached OAuth token");
-            return accessToken;
-        }
-        final HttpPost httpPost = new HttpPost(authorizationUri);
+    private OAuthAccessToken requestAccessToken(final Renewal renewal) {
+        final HttpPost httpPost = renewal.request;
         final RequestConfig requestConfig = withoutRedirects(client);
         httpPost.setConfig(requestConfig);
         httpPost.setHeader(HttpHeaders.CONTENT_TYPE, ContentType.APPLICATION_FORM_URLENCODED.getMimeType());
@@ -223,19 +364,19 @@ final class OAuthSdkCredentials extends SdkCredentials {
                 throw new CheckoutAuthorizationException(INVALID_TOKEN_RESPONSE);
             }
 
-            accessToken = new OAuthAccessToken(
+            final OAuthAccessToken token = new OAuthAccessToken(
                     oAuthServiceResponse.accessToken,
                     oAuthServiceResponse.tokenType,
                     expirationDate
             );
 
-            log.debug("OAuth token successfully retrieved, expires at: {}", accessToken.getExpirationDate());
-            return accessToken;
+            log.debug("OAuth token successfully retrieved, expires at: {}", token.getExpirationDate());
+            return token;
 
         } catch (final ClientProtocolException e) {
             throw new CheckoutAuthorizationException(INVALID_TOKEN_RESPONSE);
         } catch (final IOException e) {
-            throw new CheckoutAuthorizationException("OAuth client_credentials authentication failed", e);
+            throw new CheckoutAuthorizationException(AUTHENTICATION_FAILED, e);
         } finally {
             if (deadline != null) {
                 deadline.cancel(false);
@@ -274,8 +415,8 @@ final class OAuthSdkCredentials extends SdkCredentials {
 
     /**
      * Reads the token endpoint response body. A body that cannot be read or decoded is an invalid token response.
-     * A token request aborted at its deadline while the body is being read also ends here, as an invalid token
-     * response without a cause.
+     * A token request aborted at its deadline, or by a replacing request, while the body is being read also ends
+     * here, as an invalid token response without a cause.
      */
     private static String readBody(final CloseableHttpResponse response) {
         if (response.getEntity() == null) {
@@ -384,8 +525,10 @@ final class OAuthSdkCredentials extends SdkCredentials {
      *
      * @param accessToken the token to cache
      */
-    synchronized void setAccessToken(final OAuthAccessToken accessToken) {
-        this.accessToken = accessToken;
+    void setAccessToken(final OAuthAccessToken accessToken) {
+        synchronized (renewalLock) {
+            this.accessToken = accessToken;
+        }
     }
 
     /**
@@ -413,6 +556,53 @@ final class OAuthSdkCredentials extends SdkCredentials {
      */
     OAuthAccessToken getOAuthAccessToken() {
         return accessToken;
+    }
+
+    /**
+     * One token request and the callers waiting for its result.
+     */
+    private static final class Renewal {
+
+        /**
+         * The token, or the failure, of the request.
+         */
+        final CompletableFuture<OAuthAccessToken> result = new CompletableFuture<>();
+
+        /**
+         * When the renewal started, from {@link System#nanoTime()}.
+         */
+        final long startNanos;
+
+        /**
+         * The token request, created with the renewal so a replacing caller can always abort it. Aborted before it is
+         * sent, it fails at once when executed.
+         */
+        final HttpPost request;
+
+        /**
+         * Creates the renewal.
+         *
+         * @param startNanos when it starts, from {@link System#nanoTime()}
+         * @param request    its token request, not sent yet
+         */
+        Renewal(final long startNanos, final HttpPost request) {
+            this.startNanos = startNanos;
+            this.request = request;
+        }
+
+        /**
+         * Aborts the request, so it gives its connection back. A runtime exception of the abort (for example from a
+         * custom connection manager) is ignored, so it does not stop the new request; anything else ends the new
+         * renewal like a failed token request.
+         */
+        void abort() {
+            try {
+                request.abort();
+            } catch (final RuntimeException e) {
+                log.debug("Abort of a replaced OAuth token request failed: {}", e.getClass().getName());
+            }
+        }
+
     }
 
     /**

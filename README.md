@@ -512,6 +512,13 @@ final CheckoutApi checkoutApi = CheckoutSdk.builder()
         .build();
 ```
 
+With OAuth, one token request renews an expired token for every call of the same SDK instance: the calls that need a
+token while it runs wait for its result, success or failure, until 60 seconds after that request started, and then fail
+with a `CheckoutAuthorizationException`. An interrupted call stops waiting with the same exception and keeps its
+interrupt status. A valid token is used without waiting. The next call after a failed token request sends a new token
+request; the next call after those 60 seconds, while the request still runs, aborts it and sends a new one. This also
+applies when the timeouts you set are longer.
+
 ### Basic HttpClient Configuration
 
 You can provide your own `HttpClientBuilder` to customize HTTP connection properties:
