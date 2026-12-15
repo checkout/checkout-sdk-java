@@ -249,24 +249,36 @@ final class OAuthSdkCredentials extends SdkCredentials {
      *                 {@code null}
      * @return the new access token
      * @throws CheckoutAuthorizationException if the token request fails or the token response is invalid
+     * @throws RuntimeException               unchanged, when the HTTP client or one of its components (an interceptor,
+     *                                        a connection manager) throws one; an {@link Error}, or a checked exception
+     *                                        such a component throws without declaring it, is also passed on unchanged
      */
     private OAuthAccessToken renew(final Renewal shared, final Renewal replaced) {
-        final OAuthAccessToken token;
+        OAuthAccessToken token = null;
+        Throwable failure = null;
         try {
             if (replaced != null) {
                 replaced.abort();
             }
             token = requestAccessToken(shared);
+            return token;
         } catch (final Throwable e) {
-            // Any throwable, a checked one thrown by a client interceptor or connection manager included, ends the
-            // renewal, so its waiters are released and the next call sends a new request.
-            endRenewal(shared, null);
-            shared.result.completeExceptionally(e);
+            failure = e;
             throw e;
+        } finally {
+            // Whatever ends the request, a checked exception thrown by a client component included, the renewal is
+            // cleared and its waiters are released, even if clearing it fails; the next call sends a new request.
+            try {
+                endRenewal(shared, token);
+            } finally {
+                if (token != null) {
+                    shared.result.complete(token);
+                } else {
+                    shared.result.completeExceptionally(
+                            failure != null ? failure : new CheckoutAuthorizationException(AUTHENTICATION_FAILED));
+                }
+            }
         }
-        endRenewal(shared, token);
-        shared.result.complete(token);
-        return token;
     }
 
     /**
@@ -290,7 +302,8 @@ final class OAuthSdkCredentials extends SdkCredentials {
     /**
      * Waits for another caller's token request, at most {@code waitNanos}: what is left of the token request deadline
      * counted from when that request started. A failed request is reported with its own message; a wait that times
-     * out or is interrupted (the interrupt status is kept) is reported with a fixed message and no cause.
+     * out, or a thread that is interrupted while it waits or already was when it started waiting (the interrupt
+     * status is kept), is reported with a fixed message and no cause.
      *
      * @param shared    the renewal another caller started
      * @param waitNanos the longest wait, in nanoseconds

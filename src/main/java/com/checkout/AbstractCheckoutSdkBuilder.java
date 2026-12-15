@@ -94,7 +94,9 @@ public abstract class AbstractCheckoutSdkBuilder<T extends CheckoutApiClient> {
      * with {@link HttpClientBuilder#setDefaultRequestConfig(RequestConfig)}; without them a request can wait for a
      * response with no limit. With OAuth, the token requests use the same builder and its timeouts; when it does not
      * set a positive connect, connection request and socket timeout, a token request is also aborted after 60 seconds
-     * in total (a DNS lookup still running is not interrupted), even when one of the timeouts it sets is longer.
+     * in total (a DNS lookup still running is not interrupted), even when one of the timeouts it sets is longer. With
+     * any builder, a token request that has run for 60 seconds is also aborted, and a new one sent, by the next call
+     * that needs a token, even when the timeouts it sets are longer.
      *
      * @param httpClientBuilder the builder of the HTTP client for the API and OAuth token requests
      * @return this builder

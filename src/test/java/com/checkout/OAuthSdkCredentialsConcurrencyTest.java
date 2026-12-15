@@ -222,13 +222,13 @@ class OAuthSdkCredentialsConcurrencyTest {
     }
 
     @Test
-    void shouldNotKeepOtherCallersWaitingOnAStalledTokenRequest() throws Exception {
-        try (ServerSocket stalled = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
-            final URI uri = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/connect/token");
+    void shouldEndTheWaitForAnotherCallersTokenRequestAtTheBound() throws Exception {
+        try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
             final OAuthSdkCredentials credentials = credentials(uri, 3000, 200);
             final List<AtomicReference<Object>> first = new ArrayList<>();
             final List<Thread> sender = startCallers(credentials, 1, first);
-            try (Socket accepted = stalled.accept()) {
+            try (Socket accepted = tokenSocket.accept()) {
                 awaitRequestSent(accepted);
 
                 final CheckoutAuthorizationException exception = assertTimeoutPreemptively(Duration.ofSeconds(2),
@@ -246,12 +246,12 @@ class OAuthSdkCredentialsConcurrencyTest {
 
     @Test
     void shouldCountTheWaitFromWhenTheTokenRequestStarted() throws Exception {
-        try (ServerSocket stalled = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
-            final URI uri = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/connect/token");
+        try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
             final OAuthSdkCredentials credentials = credentials(uri, 3000, 600);
             final List<AtomicReference<Object>> first = new ArrayList<>();
             final List<Thread> sender = startCallers(credentials, 1, first);
-            try (Socket accepted = stalled.accept()) {
+            try (Socket accepted = tokenSocket.accept()) {
                 awaitRequestSent(accepted);
                 Thread.sleep(400);
 
@@ -270,12 +270,12 @@ class OAuthSdkCredentialsConcurrencyTest {
 
     @Test
     void shouldLetACallerWaitingOnATokenRequestBeInterrupted() throws Exception {
-        try (ServerSocket stalled = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
-            final URI uri = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/connect/token");
+        try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
             final OAuthSdkCredentials credentials = credentials(uri, 3000, 10_000);
             final List<AtomicReference<Object>> first = new ArrayList<>();
             final List<Thread> sender = startCallers(credentials, 1, first);
-            try (Socket accepted = stalled.accept()) {
+            try (Socket accepted = tokenSocket.accept()) {
                 awaitRequestSent(accepted);
                 final AtomicReference<Object> result = new AtomicReference<>();
                 final AtomicReference<Boolean> interrupted = new AtomicReference<>();
@@ -309,13 +309,37 @@ class OAuthSdkCredentialsConcurrencyTest {
     }
 
     @Test
-    void shouldSendANewTokenRequestAfterAStalledOneEnds() throws Exception {
-        try (ServerSocket stalled = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
-            final URI uri = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/connect/token");
+    void shouldFailAtOnceWhenTheWaitingThreadIsAlreadyInterrupted() throws Exception {
+        try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
+            final OAuthSdkCredentials credentials = credentials(uri, 3000, 10_000);
+            final List<AtomicReference<Object>> first = new ArrayList<>();
+            final List<Thread> sender = startCallers(credentials, 1, first);
+            try (Socket accepted = tokenSocket.accept()) {
+                awaitRequestSent(accepted);
+
+                Thread.currentThread().interrupt();
+                try {
+                    final CheckoutAuthorizationException exception = assertThrows(CheckoutAuthorizationException.class,
+                            () -> credentials.getAuthorization(SdkAuthorizationType.OAUTH));
+                    assertEquals(AUTHENTICATION_FAILED, exception.getMessage());
+                    assertTrue(Thread.currentThread().isInterrupted(), "the interrupt status should be kept");
+                } finally {
+                    Thread.interrupted();
+                }
+            }
+            joinAll(sender);
+        }
+    }
+
+    @Test
+    void shouldSendANewTokenRequestAfterTheSharedOneEnds() throws Exception {
+        try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
             final OAuthSdkCredentials credentials = credentials(uri, 2000, 200);
             final List<AtomicReference<Object>> first = new ArrayList<>();
             final List<Thread> sender = startCallers(credentials, 1, first);
-            try (Socket accepted = stalled.accept()) {
+            try (Socket accepted = tokenSocket.accept()) {
                 awaitRequestSent(accepted);
                 assertThrows(CheckoutAuthorizationException.class,
                         () -> credentials.getAuthorization(SdkAuthorizationType.OAUTH));
@@ -325,7 +349,7 @@ class OAuthSdkCredentialsConcurrencyTest {
 
             final List<AtomicReference<Object>> second = new ArrayList<>();
             final List<Thread> retry = startCallers(credentials, 1, second);
-            try (Socket accepted = stalled.accept()) {
+            try (Socket accepted = tokenSocket.accept()) {
                 awaitRequestSent(accepted);
                 respond(accepted, TOKEN_BODY);
             }
@@ -336,8 +360,8 @@ class OAuthSdkCredentialsConcurrencyTest {
 
     @Test
     void shouldReplaceATokenRequestThatOutlivesTheBound() throws Exception {
-        try (ServerSocket stalled = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
-            final URI uri = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/connect/token");
+        try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
             final RequestConfig timeouts = RequestConfig.custom().setConnectTimeout(5000)
                     .setConnectionRequestTimeout(5000).setSocketTimeout(5000).build();
             // One connection in the pool: the new request gets it only when the replaced one gives it back.
@@ -346,14 +370,14 @@ class OAuthSdkCredentialsConcurrencyTest {
                     "client_id", CLIENT_SECRET, EnumSet.of(OAuthScope.GATEWAY), 1000);
             final List<AtomicReference<Object>> first = new ArrayList<>();
             final List<Thread> sender = startCallers(credentials, 1, first);
-            try (Socket firstRequest = stalled.accept()) {
+            try (Socket firstRequest = tokenSocket.accept()) {
                 awaitRequestSent(firstRequest);
                 Thread.sleep(1100);
 
                 final List<AtomicReference<Object>> later = new ArrayList<>();
                 final List<Thread> caller = startCallers(credentials, 1, later);
-                stalled.setSoTimeout(2000);
-                try (Socket secondRequest = stalled.accept()) {
+                tokenSocket.setSoTimeout(2000);
+                try (Socket secondRequest = tokenSocket.accept()) {
                     awaitRequestSent(secondRequest);
                     assertClosedByClient(firstRequest);
                     // The replaced request has ended: a caller arriving now waits for the new one, sends nothing.
@@ -364,8 +388,8 @@ class OAuthSdkCredentialsConcurrencyTest {
                         Thread.sleep(10);
                     }
                     assertTrue(isWaiting(thirdCaller.get(0)), "the third caller should wait for the new request");
-                    stalled.setSoTimeout(300);
-                    assertThrows(SocketTimeoutException.class, stalled::accept);
+                    tokenSocket.setSoTimeout(300);
+                    assertThrows(SocketTimeoutException.class, tokenSocket::accept);
                     respond(secondRequest, TOKEN_BODY);
                     joinAll(thirdCaller);
                     assertEquals("Bearer tok_shared", third.get(0).get());
@@ -385,8 +409,8 @@ class OAuthSdkCredentialsConcurrencyTest {
 
     @Test
     void shouldSendTheNewTokenRequestWhenAbortingTheReplacedOneFails() throws Exception {
-        try (ServerSocket stalled = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
-            final URI uri = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/connect/token");
+        try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
             final RequestConfig timeouts = RequestConfig.custom().setConnectTimeout(5000)
                     .setConnectionRequestTimeout(5000).setSocketTimeout(2000).build();
             final PoolingHttpClientConnectionManager manager = Mockito.spy(new PoolingHttpClientConnectionManager());
@@ -402,14 +426,14 @@ class OAuthSdkCredentialsConcurrencyTest {
                     "client_id", CLIENT_SECRET, EnumSet.of(OAuthScope.GATEWAY), 300);
             final List<AtomicReference<Object>> first = new ArrayList<>();
             final List<Thread> sender = startCallers(credentials, 1, first);
-            try (Socket firstRequest = stalled.accept()) {
+            try (Socket firstRequest = tokenSocket.accept()) {
                 awaitRequestSent(firstRequest);
                 Thread.sleep(400);
 
                 final List<AtomicReference<Object>> later = new ArrayList<>();
                 final List<Thread> caller = startCallers(credentials, 1, later);
-                stalled.setSoTimeout(2000);
-                try (Socket secondRequest = stalled.accept()) {
+                tokenSocket.setSoTimeout(2000);
+                try (Socket secondRequest = tokenSocket.accept()) {
                     awaitRequestSent(secondRequest);
                     respond(secondRequest, TOKEN_BODY);
                 }
@@ -422,8 +446,8 @@ class OAuthSdkCredentialsConcurrencyTest {
 
     @Test
     void shouldSendANewTokenRequestAfterAbortingTheReplacedOneThrowsAnError() throws Exception {
-        try (ServerSocket stalled = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
-            final URI uri = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/connect/token");
+        try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
             final RequestConfig timeouts = RequestConfig.custom().setConnectTimeout(5000)
                     .setConnectionRequestTimeout(5000).setSocketTimeout(2000).build();
             final PoolingHttpClientConnectionManager manager = Mockito.spy(new PoolingHttpClientConnectionManager());
@@ -439,7 +463,7 @@ class OAuthSdkCredentialsConcurrencyTest {
                     "client_id", CLIENT_SECRET, EnumSet.of(OAuthScope.GATEWAY), 300);
             final List<AtomicReference<Object>> first = new ArrayList<>();
             final List<Thread> sender = startCallers(credentials, 1, first);
-            try (Socket firstRequest = stalled.accept()) {
+            try (Socket firstRequest = tokenSocket.accept()) {
                 awaitRequestSent(firstRequest);
                 Thread.sleep(400);
 
@@ -447,8 +471,8 @@ class OAuthSdkCredentialsConcurrencyTest {
 
                 final List<AtomicReference<Object>> later = new ArrayList<>();
                 final List<Thread> caller = startCallers(credentials, 1, later);
-                stalled.setSoTimeout(2000);
-                try (Socket secondRequest = stalled.accept()) {
+                tokenSocket.setSoTimeout(2000);
+                try (Socket secondRequest = tokenSocket.accept()) {
                     awaitRequestSent(secondRequest);
                     respond(secondRequest, TOKEN_BODY);
                 }
