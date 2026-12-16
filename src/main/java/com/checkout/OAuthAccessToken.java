@@ -6,6 +6,10 @@ import java.time.LocalDateTime;
 
 import static java.time.LocalDateTime.now;
 
+/**
+ * An OAuth access token and when it expires. Immutable: every field is final and set once, so an instance is safe to
+ * share between threads without a lock (OAuthSdkCredentials publishes it through a volatile field).
+ */
 @Slf4j
 final class OAuthAccessToken {
 

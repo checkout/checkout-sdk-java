@@ -494,7 +494,8 @@ default status returns an empty response instead. A builder passed to `httpClien
 these defaults, so set the timeouts you need on it. With OAuth, the token requests use your timeouts too; when your
 builder does not set a positive connect, connection request and socket timeout with `setDefaultRequestConfig`, a token
 request is also aborted after 60 seconds in total (a DNS lookup still running is not interrupted), even when one of the
-timeouts you set is longer. Set all three to bound the token requests with your own values:
+timeouts you set is longer. Set all three to bound the token requests with your own values (a token request that has
+run for 60 seconds is still aborted, and a new one sent, by the next call that needs a token; see below):
 
 ```java
 final RequestConfig timeouts = RequestConfig.custom()
@@ -511,6 +512,14 @@ final CheckoutApi checkoutApi = CheckoutSdk.builder()
         .httpClientBuilder(HttpClientBuilder.create().setDefaultRequestConfig(timeouts))
         .build();
 ```
+
+With OAuth, one token request renews an expired token for every call of the same SDK instance: the calls that need a
+token while it runs wait for its result, success or failure, until 60 seconds after that request started, and then fail
+with a `CheckoutAuthorizationException`. A call whose thread is interrupted, while it waits or before it starts waiting,
+fails at once with the same exception and keeps its interrupt status. A valid token is used without waiting. The next
+call after a failed token request sends a new token request; the next call after those 60 seconds, while the request
+still runs, aborts it and sends a new one. This also applies when the timeouts you set are longer, so while other calls
+need a token, a token request has 60 seconds to complete.
 
 ### Basic HttpClient Configuration
 
