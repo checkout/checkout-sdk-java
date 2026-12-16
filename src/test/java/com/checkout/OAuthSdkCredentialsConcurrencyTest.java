@@ -47,6 +47,7 @@ import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mockito;
 
 import com.sun.net.httpserver.HttpServer;
@@ -325,15 +326,19 @@ class OAuthSdkCredentialsConcurrencyTest {
             try (Socket accepted = tokenSocket.accept()) {
                 awaitRequestSent(accepted);
 
-                Thread.currentThread().interrupt();
-                try {
-                    final CheckoutAuthorizationException exception = assertThrows(CheckoutAuthorizationException.class,
-                            () -> credentials.getAuthorization(SdkAuthorizationType.OAUTH));
-                    assertEquals(AUTHENTICATION_FAILED, exception.getMessage());
-                    assertTrue(Thread.currentThread().isInterrupted(), "the interrupt status should be kept");
-                } finally {
-                    Thread.interrupted();
-                }
+                // Well under the 3 s socket timeout of the sender: the call must not wait for its request to end.
+                assertTimeoutPreemptively(Duration.ofMillis(1000), () -> {
+                    Thread.currentThread().interrupt();
+                    try {
+                        final CheckoutAuthorizationException exception = assertThrows(
+                                CheckoutAuthorizationException.class,
+                                () -> credentials.getAuthorization(SdkAuthorizationType.OAUTH));
+                        assertEquals(AUTHENTICATION_FAILED, exception.getMessage());
+                        assertTrue(Thread.currentThread().isInterrupted(), "the interrupt status should be kept");
+                    } finally {
+                        Thread.interrupted();
+                    }
+                });
             }
             joinAll(sender);
         }
@@ -366,25 +371,8 @@ class OAuthSdkCredentialsConcurrencyTest {
     }
 
     @Test
-    void shouldReplaceATokenRequestThatOutlivesTheBound() throws Exception {
-        final List<String> warnings = Collections.synchronizedList(new ArrayList<>());
-        final AbstractAppender appender = new AbstractAppender("capture", null, null, true, Property.EMPTY_ARRAY) {
-            @Override
-            public void append(final LogEvent event) {
-                if (event.getLevel() == Level.WARN) {
-                    warnings.add(event.getMessage().getFormattedMessage());
-                }
-            }
-        };
-        appender.start();
-        final Logger renewalLogger = (Logger) LogManager.getLogger(OAuthTokenRenewal.class);
-        renewalLogger.addAppender(appender);
-        try {
-            replaceATokenRequestThatOutlivesTheBound();
-        } finally {
-            renewalLogger.removeAppender(appender);
-            appender.stop();
-        }
+    void shouldReplaceATokenRequestThatOutlivesTheBound() throws Throwable {
+        final List<String> warnings = renewalWarningsOf(this::replaceATokenRequestThatOutlivesTheBound);
 
         assertEquals(1, warnings.size(), "one warning for the aborted token request: " + warnings);
         assertEquals("OAuth token request reached its deadline and was aborted; a new token request is sent",
@@ -442,7 +430,14 @@ class OAuthSdkCredentialsConcurrencyTest {
     }
 
     @Test
-    void shouldSendTheNewTokenRequestWhenAbortingTheReplacedOneFails() throws Exception {
+    void shouldSendTheNewTokenRequestWhenAbortingTheReplacedOneFails() throws Throwable {
+        final List<String> warnings = renewalWarningsOf(this::sendTheNewTokenRequestWhenAbortingTheReplacedOneFails);
+
+        assertEquals(Collections.singletonList("OAuth token request reached its deadline and could not be aborted"
+                + " (java.lang.IllegalStateException); a new token request is sent"), warnings);
+    }
+
+    private void sendTheNewTokenRequestWhenAbortingTheReplacedOneFails() throws Exception {
         try (ServerSocket tokenSocket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
             final URI uri = URI.create("http://127.0.0.1:" + tokenSocket.getLocalPort() + "/connect/token");
             final RequestConfig timeouts = RequestConfig.custom().setConnectTimeout(5000)
@@ -650,6 +645,32 @@ class OAuthSdkCredentialsConcurrencyTest {
         while (in.read() != -1) {
             // drain
         }
+    }
+
+
+    /**
+     * Runs {@code body} and returns the WARN messages that {@link OAuthTokenRenewal} logged meanwhile.
+     */
+    private static List<String> renewalWarningsOf(final Executable body) throws Throwable {
+        final List<String> warnings = Collections.synchronizedList(new ArrayList<>());
+        final AbstractAppender appender = new AbstractAppender("capture", null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(final LogEvent event) {
+                if (event.getLevel() == Level.WARN) {
+                    warnings.add(event.getMessage().getFormattedMessage());
+                }
+            }
+        };
+        appender.start();
+        final Logger renewalLogger = (Logger) LogManager.getLogger(OAuthTokenRenewal.class);
+        renewalLogger.addAppender(appender);
+        try {
+            body.execute();
+        } finally {
+            renewalLogger.removeAppender(appender);
+            appender.stop();
+        }
+        return warnings;
     }
 
 }

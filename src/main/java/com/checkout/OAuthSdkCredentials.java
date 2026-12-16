@@ -271,11 +271,11 @@ final class OAuthSdkCredentials extends SdkCredentials {
             try {
                 endRenewal(shared, token);
             } finally {
-                if (token != null) {
+                // requestAccessToken returns a token or throws, so exactly one of the two is set.
+                if (failure == null) {
                     shared.result.complete(token);
                 } else {
-                    shared.result.completeExceptionally(
-                            failure != null ? failure : new CheckoutAuthorizationException(AUTHENTICATION_FAILED));
+                    shared.result.completeExceptionally(failure);
                 }
             }
         }
