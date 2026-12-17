@@ -13,7 +13,7 @@ import java.util.regex.Matcher;
 public final class EnvironmentSubdomain {
 
     private static final String PRIVATE_LINK_PREFIX = "pl-";
-    private static final Pattern SUBDOMAIN_PATTERN = Pattern.compile("^(?:pl-)?[a-z0-9]+$");
+    private static final Pattern SUBDOMAIN_PATTERN = Pattern.compile("^(?:" + Pattern.quote(PRIVATE_LINK_PREFIX) + ")?[a-z0-9]+$");
 
     private URI checkoutApi;
     private URI oAuthAuthorizationApi;

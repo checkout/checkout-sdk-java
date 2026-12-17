@@ -55,7 +55,7 @@ class DefaultCheckoutConfigurationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"a", "ab", "abc", "abc1", "12345domain", "a1b2c3d4", "12345678", "abcdefgh", "1234doma", "pl-abc123", "pl-loquesea", "vkuhvk4v", "pl-vkuhvk4v"})
+    @ValueSource(strings = {"a", "ab", "abc", "abc1", "12345domain", "a1b2c3d4", "12345678", "abcdefgh", "1234doma", "vkuhvk4v"})
     void shouldCreateConfigurationWithSubdomain(String subdomain) {
 
         final StaticKeysSdkCredentials credentials = Mockito.mock(StaticKeysSdkCredentials.class);
@@ -63,7 +63,25 @@ class DefaultCheckoutConfigurationTest {
 
         final CheckoutConfiguration configuration = new DefaultCheckoutConfiguration(credentials, Environment.SANDBOX, environmentSubdomain, DEFAULT_CLIENT_BUILDER, DEFAULT_EXECUTOR, DEFAULT_TRANSPORT_CONFIGURATION, false);
         assertEquals("https://" + subdomain + ".api.sandbox.checkout.com/", configuration.getEnvironmentSubdomain().getCheckoutApi().toString());
-        assertEquals("https://" + subdomain.replaceFirst("^pl-", "") + ".access.sandbox.checkout.com/connect/token", configuration.getEnvironmentSubdomain().getOAuthAuthorizationApi().toString());
+        assertEquals("https://" + subdomain + ".access.sandbox.checkout.com/connect/token", configuration.getEnvironmentSubdomain().getOAuthAuthorizationApi().toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "pl-abc123, https://pl-abc123.api.sandbox.checkout.com/, https://abc123.access.sandbox.checkout.com/connect/token",
+            "pl-loquesea, https://pl-loquesea.api.sandbox.checkout.com/, https://loquesea.access.sandbox.checkout.com/connect/token",
+            "pl-vkuhvk4v, https://pl-vkuhvk4v.api.sandbox.checkout.com/, https://vkuhvk4v.access.sandbox.checkout.com/connect/token"
+    })
+    void shouldCreateConfigurationWithPrivateLinkSubdomain(final String subdomain,
+                                                           final String expectedCheckoutApi,
+                                                           final String expectedAuthorizationApi) {
+
+        final StaticKeysSdkCredentials credentials = Mockito.mock(StaticKeysSdkCredentials.class);
+        final EnvironmentSubdomain environmentSubdomain = new EnvironmentSubdomain(Environment.SANDBOX, subdomain);
+
+        final CheckoutConfiguration configuration = new DefaultCheckoutConfiguration(credentials, Environment.SANDBOX, environmentSubdomain, DEFAULT_CLIENT_BUILDER, DEFAULT_EXECUTOR, DEFAULT_TRANSPORT_CONFIGURATION, false);
+        assertEquals(expectedCheckoutApi, configuration.getEnvironmentSubdomain().getCheckoutApi().toString());
+        assertEquals(expectedAuthorizationApi, configuration.getEnvironmentSubdomain().getOAuthAuthorizationApi().toString());
     }
 
     @ParameterizedTest

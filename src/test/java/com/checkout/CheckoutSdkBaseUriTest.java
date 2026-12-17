@@ -255,8 +255,7 @@ class CheckoutSdkBaseUriTest {
 
         assertEquals("https://abc123.access.example:8443/a%2Fb/connect/token?x=%41",
                 environmentSubdomain.getOAuthAuthorizationApi().toString());
-        assertTrue(environmentSubdomain.getCheckoutApi().toString().startsWith("https://pl-abc123."),
-                environmentSubdomain.getCheckoutApi()::toString);
+        assertEquals("https://pl-abc123.proxy.example/", environmentSubdomain.getCheckoutApi().toString());
     }
 
     @ParameterizedTest

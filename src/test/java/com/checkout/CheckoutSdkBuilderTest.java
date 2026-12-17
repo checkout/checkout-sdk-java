@@ -1,12 +1,20 @@
 package com.checkout;
 
+import org.apache.http.HttpRequest;
+import org.apache.http.client.methods.HttpRequestWrapper;
+import org.apache.http.client.methods.HttpUriRequest;
+import org.apache.http.impl.client.HttpClientBuilder;
+import org.apache.http.protocol.HttpContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.checkout.TestHelper.INVALID_DEFAULT_PK;
 import static com.checkout.TestHelper.INVALID_DEFAULT_SK;
@@ -79,6 +87,37 @@ class CheckoutSdkBuilderTest {
 
         assertEquals("AuthorizationUri and environmentSubdomain cannot both be set - the token endpoint is derived from your subdomain. Combine authorizationUri with useLegacyDomain() if you need a custom token host.", exception.getMessage());
 
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "SANDBOX, vkuhvk4v, https://vkuhvk4v.access.sandbox.checkout.com/connect/token",
+            "SANDBOX, pl-vkuhvk4v, https://vkuhvk4v.access.sandbox.checkout.com/connect/token",
+            "PRODUCTION, vkuhvk4v, https://vkuhvk4v.access.checkout.com/connect/token",
+            "PRODUCTION, pl-vkuhvk4v, https://vkuhvk4v.access.checkout.com/connect/token"
+    })
+    void shouldSendTheOAuthTokenRequestToTheSubdomainWithoutThePrivateLinkPrefix(final Environment environment,
+                                                                                 final String subdomain,
+                                                                                 final String expectedTokenUri) {
+        final AtomicReference<URI> tokenRequestUri = new AtomicReference<>();
+        final HttpClientBuilder httpClientBuilder = HttpClientBuilder.create()
+                .addInterceptorFirst((final HttpRequest request, final HttpContext context) -> {
+                    final HttpRequest original = request instanceof HttpRequestWrapper
+                            ? ((HttpRequestWrapper) request).getOriginal() : request;
+                    tokenRequestUri.set(((HttpUriRequest) original).getURI());
+                    throw new IOException("token request captured, not sent");
+                });
+
+        assertThrows(CheckoutAuthorizationException.class, () -> new CheckoutSdkBuilder().oAuth()
+                .clientCredentials("client_id", "client_secret")
+                .scopes(OAuthScope.GATEWAY)
+                .environment(environment)
+                .environmentSubdomain(subdomain)
+                .httpClientBuilder(httpClientBuilder)
+                .build());
+
+        assertNotNull(tokenRequestUri.get());
+        assertEquals(expectedTokenUri, tokenRequestUri.get().toString());
     }
 
     @SuppressWarnings("deprecation")
