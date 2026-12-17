@@ -22,6 +22,7 @@ import org.apache.http.HttpStatus;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
@@ -62,7 +63,25 @@ class DefaultCheckoutConfigurationTest {
 
         final CheckoutConfiguration configuration = new DefaultCheckoutConfiguration(credentials, Environment.SANDBOX, environmentSubdomain, DEFAULT_CLIENT_BUILDER, DEFAULT_EXECUTOR, DEFAULT_TRANSPORT_CONFIGURATION, false);
         assertEquals("https://" + subdomain + ".api.sandbox.checkout.com/", configuration.getEnvironmentSubdomain().getCheckoutApi().toString());
-        assertEquals("https://" + subdomain + ".access.sandbox.checkout.com/connect/token", configuration.getEnvironmentSubdomain().getOAuthAuthorizationApi().toString());
+        assertEquals("https://" + subdomain.replaceFirst("^pl-", "") + ".access.sandbox.checkout.com/connect/token", configuration.getEnvironmentSubdomain().getOAuthAuthorizationApi().toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "SANDBOX, vkuhvk4v, https://vkuhvk4v.api.sandbox.checkout.com/, https://vkuhvk4v.access.sandbox.checkout.com/connect/token",
+            "SANDBOX, pl-vkuhvk4v, https://pl-vkuhvk4v.api.sandbox.checkout.com/, https://vkuhvk4v.access.sandbox.checkout.com/connect/token",
+            "PRODUCTION, vkuhvk4v, https://vkuhvk4v.api.checkout.com/, https://vkuhvk4v.access.checkout.com/connect/token",
+            "PRODUCTION, pl-vkuhvk4v, https://pl-vkuhvk4v.api.checkout.com/, https://vkuhvk4v.access.checkout.com/connect/token"
+    })
+    void shouldKeepThePrivateLinkPrefixOnTheApiHostOnly(final Environment environment,
+                                                        final String subdomain,
+                                                        final String expectedCheckoutApi,
+                                                        final String expectedAuthorizationApi) {
+
+        final EnvironmentSubdomain environmentSubdomain = new EnvironmentSubdomain(environment, subdomain);
+
+        assertEquals(expectedCheckoutApi, environmentSubdomain.getCheckoutApi().toString());
+        assertEquals(expectedAuthorizationApi, environmentSubdomain.getOAuthAuthorizationApi().toString());
     }
 
     @ParameterizedTest

@@ -244,6 +244,21 @@ class CheckoutSdkBaseUriTest {
                 new EnvironmentSubdomain(environment, "abc123").getOAuthAuthorizationApi().toString());
     }
 
+    @Test
+    void shouldAddThePrivateLinkSubdomainWithoutItsPrefixToTheAuthorizationUri() {
+        final CustomEnvironment environment = CustomEnvironment.builder()
+                .checkoutApi(VALID)
+                .oAuthAuthorizationApi(URI.create("https://access.example:8443/a%2Fb/connect/token?x=%41"))
+                .build();
+
+        final EnvironmentSubdomain environmentSubdomain = new EnvironmentSubdomain(environment, "pl-abc123");
+
+        assertEquals("https://abc123.access.example:8443/a%2Fb/connect/token?x=%41",
+                environmentSubdomain.getOAuthAuthorizationApi().toString());
+        assertTrue(environmentSubdomain.getCheckoutApi().toString().startsWith("https://pl-abc123."),
+                environmentSubdomain.getCheckoutApi()::toString);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"https://user:pass@access.example:8443/connect/token",
             "https://user@access.example/connect/token", "https://@access.example/connect/token",
