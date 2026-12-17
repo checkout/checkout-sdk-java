@@ -61,7 +61,8 @@ public abstract class AbstractCheckoutSdkBuilder<T extends CheckoutApiClient> {
     /**
      * Sets the merchant-specific subdomain the base URIs of the environment are moved to (the first 8 characters of
      * the client ID, excluding {@code cli_}). Required unless {@link #useLegacyDomain()} is called or the builder is for the
-     * Previous platform.
+     * Previous platform. A Private Link {@code pl-} prefix applies to the API host only: the OAuth token request
+     * goes to the subdomain without it.
      *
      * @param subdomain the merchant-specific subdomain
      * @return this builder
