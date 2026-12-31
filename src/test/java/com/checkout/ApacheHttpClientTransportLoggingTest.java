@@ -228,9 +228,15 @@ class ApacheHttpClientTransportLoggingTest {
         assertFalse(everything.contains("unlisted-value"), allMessages());
     }
 
+    /**
+     * Custom headers from name and value pairs, in order.
+     */
     private static IHeaders headers(final String... namesAndValues) {
+        if (namesAndValues.length % 2 != 0) {
+            throw new IllegalArgumentException("headers takes name and value pairs");
+        }
         final Map<String, String> map = new LinkedHashMap<>();
-        for (int i = 0; i < namesAndValues.length; i += 2) {
+        for (int i = 0; i + 1 < namesAndValues.length; i += 2) {
             map.put(namesAndValues[i], namesAndValues[i + 1]);
         }
         return () -> map;
