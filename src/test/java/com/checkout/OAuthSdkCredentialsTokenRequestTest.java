@@ -288,6 +288,8 @@ class OAuthSdkCredentialsTokenRequestTest {
             "{\"access_token\":\"tok_1\",\"token_type\":\"Bearer\",\"expires_in\":null}",
             "{\"access_token\":\"tok_1\",\"token_type\":\"Bearer\",\"expires_in\":0}",
             "{\"access_token\":\"tok_1\",\"token_type\":\"Bearer\",\"expires_in\":-1}",
+            "{\"access_token\":\"tok_1\",\"token_type\":\"Bearer\",\"expires_in\":31536001}",
+            "{\"access_token\":\"tok_1\",\"token_type\":\"Bearer\",\"expires_in\":3153600000}",
             "{\"access_token\":\"tok_1\",\"token_type\":\"Bearer\",\"expires_in\":9223372036854775807}",
             "{\"access_token\":\"tok_1\",\"token_type\":\"Bearer\",\"expires_in\":\"soon\"}"
     })
@@ -298,7 +300,7 @@ class OAuthSdkCredentialsTokenRequestTest {
     }
 
     @ParameterizedTest
-    @ValueSource(longs = {1, 3600, 31536001, 3153600000L})
+    @ValueSource(longs = {1, 3600, 31536000})
     void shouldAcceptAPositiveTokenLifetime(final long expiresIn) {
         respond(200, "application/json",
                 "{\"access_token\":\"tok_1\",\"token_type\":\"Bearer\",\"expires_in\":" + expiresIn + "}");
@@ -336,6 +338,84 @@ class OAuthSdkCredentialsTokenRequestTest {
         respond(200, "application/json", "{\"access_token\":\"" + token + "\",\"token_type\":\"Bearer\"}");
 
         assertTokenRequestFails(INVALID_TOKEN_RESPONSE);
+    }
+
+    /**
+     * A token with a character outside visible ASCII (%x21-7E) is rejected even when the rest of the response is
+     * valid, so it never reaches the Authorization header, and it is not cached.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "tok_\\u0000x",
+            "tok_\\u0001x",
+            "tok_\\u001bx",
+            "tok_\\u007fx",
+            "tok_\\u0085x",
+            "tok_\\u00a0x",
+            "tok_\\u2028x",
+            "tok_\\u2029x",
+            "tok_\\u202ex",
+            "tok_\\u200bx",
+            "tok_\\ufeffx",
+            "tok_\\uff54\\uff4f\\uff4b",
+            "tok_\\u00e9",
+            "tok_\\ud83d\\ude00",
+            "tok_\\r\\n x",
+            "tok_\\r\\nX-Extra: 1",
+            "tok_\\rx",
+            "tok_\\nx",
+            "tok_\\tx",
+            "tok 1",
+            " tok_1",
+            "tok_1 ",
+            "Bearer tok_\\r\\nx",
+            " "
+    })
+    void shouldRejectATokenWithACharacterOutsideVisibleAscii(final String token) {
+        respond(200, "application/json",
+                "{\"access_token\":\"" + token + "\",\"token_type\":\"Bearer\",\"expires_in\":3600}");
+        final OAuthSdkCredentials credentials = credentials(tokenUri());
+
+        final CheckoutException exception = assertThrows(CheckoutException.class,
+                () -> credentials.getAuthorization(SdkAuthorizationType.OAUTH));
+
+        assertInstanceOf(CheckoutAuthorizationException.class, exception);
+        assertEquals(INVALID_TOKEN_RESPONSE, exception.getMessage());
+        assertNull(exception.getCause());
+        assertOnlyFixedText(exception);
+        assertNull(credentials.getOAuthAccessToken());
+        assertEquals(1, requests.get());
+    }
+
+    @Test
+    void shouldAcceptATokenOfEveryVisibleAsciiCharacter() {
+        final StringBuilder token = new StringBuilder();
+        final StringBuilder json = new StringBuilder();
+        for (char c = 0x21; c <= 0x7e; c++) {
+            token.append(c);
+            json.append(c == '"' || c == '\\' ? "\\" + c : String.valueOf(c));
+        }
+        respond(200, "application/json",
+                "{\"access_token\":\"" + json + "\",\"token_type\":\"Bearer\",\"expires_in\":3600}");
+
+        final SdkAuthorization authorization = credentials(tokenUri()).getAuthorization(SdkAuthorizationType.OAUTH);
+
+        assertEquals("Bearer " + token, authorization.getAuthorizationHeader());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 4096})
+    void shouldAcceptAVisibleAsciiTokenOfAnyLength(final int length) {
+        final StringBuilder token = new StringBuilder();
+        for (int i = 0; i < length; i++) {
+            token.append('a');
+        }
+        respond(200, "application/json",
+                "{\"access_token\":\"" + token + "\",\"token_type\":\"Bearer\",\"expires_in\":3600}");
+
+        final SdkAuthorization authorization = credentials(tokenUri()).getAuthorization(SdkAuthorizationType.OAUTH);
+
+        assertEquals("Bearer " + token, authorization.getAuthorizationHeader());
     }
 
     @Test

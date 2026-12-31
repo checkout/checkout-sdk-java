@@ -27,6 +27,7 @@ import org.apache.http.entity.mime.HttpMultipartMode;
 import org.apache.http.entity.mime.MultipartEntityBuilder;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
+import org.apache.http.message.BasicHeader;
 import org.apache.http.message.BasicNameValuePair;
 import org.apache.http.util.EntityUtils;
 
@@ -35,9 +36,11 @@ import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -69,6 +72,10 @@ class ApacheHttpClientTransport implements Transport {
 
     private static final String ACCEPT_CSV = "text/csv";
     private static final String CKO_IDEMPOTENCY_KEY = "Cko-Idempotency-Key";
+    /**
+     * The telemetry header the SDK sets when telemetry is enabled.
+     */
+    private static final String CKO_SDK_TELEMETRY = "cko-sdk-telemetry";
     private static final String FILE = "file";
     private static final String PURPOSE = "purpose";
     private static final String PATH = "path";
@@ -76,6 +83,46 @@ class ApacheHttpClientTransport implements Transport {
     private static final int MAX_DECODING_ROUNDS = 3;
     private static final Set<String> LOGGED_RESPONSE_HEADERS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             "cko-request-id", "cko-version", "content-type", "content-length", "date")));
+    /**
+     * Request headers left out of the request log line, compared ignoring case as the HTTP client does.
+     */
+    private static final Set<String> UNLOGGED_REQUEST_HEADERS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "authorization", "signature")));
+    /**
+     * The text written in a log line in place of a value that is not logged.
+     */
+    private static final String MASKED_VALUE = "***";
+    /**
+     * The format characters (general category Cf) of Unicode 16.0.0, as inclusive {first, last} code point ranges
+     * (DerivedGeneralCategory.txt, 170 code points). Older JDKs (Java 8 knows Unicode 6.2) do not report all of them as
+     * {@link Character#FORMAT}.
+     */
+    private static final int[][] FORMAT_CHARACTERS = {
+            {0x00AD, 0x00AD},
+            {0x0600, 0x0605},
+            {0x061C, 0x061C},
+            {0x06DD, 0x06DD},
+            {0x070F, 0x070F},
+            {0x0890, 0x0891},
+            {0x08E2, 0x08E2},
+            {0x180E, 0x180E},
+            {0x200B, 0x200F},
+            {0x202A, 0x202E},
+            {0x2060, 0x2064},
+            {0x2066, 0x206F},
+            {0xFEFF, 0xFEFF},
+            {0xFFF9, 0xFFFB},
+            {0x110BD, 0x110BD},
+            {0x110CD, 0x110CD},
+            {0x13430, 0x1343F},
+            {0x1BCA0, 0x1BCA3},
+            {0x1D173, 0x1D17A},
+            {0xE0001, 0xE0001},
+            {0xE0020, 0xE007F}};
+    /**
+     * The most causes whose class names are written for a failed request.
+     */
+    private static final int MAX_LOGGED_CAUSES = 10;
 
     private final URI baseUri;
     private final String baseDirectory;
@@ -137,8 +184,8 @@ class ApacheHttpClientTransport implements Transport {
                                               final IHeaders headers) {
 
         return CompletableFuture.supplyAsync(() -> {
-            final HttpUriRequest request = buildRequest(clientOperation, path, queryParams, idempotencyKey);
-            return performCall(authorization, requestObject, request, clientOperation, headers);
+            final HttpUriRequest request = buildRequest(clientOperation, path, queryParams);
+            return performCall(authorization, requestObject, request, clientOperation, headers, idempotencyKey);
         }, executor);
     }
 
@@ -169,9 +216,9 @@ class ApacheHttpClientTransport implements Transport {
                                final String idempotencyKey,
                                final Map<String, String> queryParams,
                                final IHeaders headers) {
-        final HttpUriRequest request = buildRequest(clientOperation, path, queryParams, idempotencyKey);
+        final HttpUriRequest request = buildRequest(clientOperation, path, queryParams);
 
-        final Supplier<Response> callSupplier = () -> performCall(authorization, requestObject, request, clientOperation, headers);
+        final Supplier<Response> callSupplier = () -> performCall(authorization, requestObject, request, clientOperation, headers, idempotencyKey);
         return executeWithResilience4j(callSupplier);
     }
 
@@ -237,33 +284,39 @@ class ApacheHttpClientTransport implements Transport {
                                  final Object requestBody,
                                  final HttpUriRequest request,
                                  final ClientOperation clientOperation) {
-        return performCall(authorization, requestBody, request, clientOperation, null);
+        return performCall(authorization, requestBody, request, clientOperation, null, null);
     }
 
     /**
-     * Sends the request and logs the operation with its path and the response status with the allowlisted response
-     * headers.
+     * Sends the request and logs the operation with its path, the request headers (see
+     * {@link #loggableRequestHeaders(Header[], Set)}) and the response status with the allowlisted response headers.
+     * The SDK headers are set on every call, so a retry of the same request sets them again before the custom ones.
      */
     private Response performCall(final SdkAuthorization authorization,
                                  final Object requestBody,
                                  final HttpUriRequest request,
                                  final ClientOperation clientOperation,
-                                 final IHeaders customHeaders) {
+                                 final IHeaders customHeaders,
+                                 final String idempotencyKey) {
         log.info("{}: {}", clientOperation, loggablePath(request.getURI().getRawPath()));
-        request.setHeader(USER_AGENT, PROJECT_NAME + "/" + getVersionFromManifest());
-        request.setHeader(ACCEPT, getAcceptHeader(clientOperation));
+        final Set<Header> sdkHeaders = Collections.newSetFromMap(new IdentityHashMap<>());
+        setSdkHeader(request, sdkHeaders, USER_AGENT, PROJECT_NAME + "/" + getVersionFromManifest());
+        setSdkHeader(request, sdkHeaders, ACCEPT, getAcceptHeader(clientOperation));
         request.setHeader(AUTHORIZATION, authorization.getAuthorizationHeader());
+        if (idempotencyKey != null) {
+            setSdkHeader(request, sdkHeaders, CKO_IDEMPOTENCY_KEY, idempotencyKey);
+        }
 
         addHeadersFromRequestBody(requestBody, request);
         applyHeaders(customHeaders, request);
 
         String currentRequestId = UUID.randomUUID().toString();
 
-        addTelemetryHeader(request, currentRequestId);
+        addTelemetryHeader(request, sdkHeaders, currentRequestId);
 
         long startTime = System.currentTimeMillis();
 
-        log.info("Request: " + Arrays.toString(sanitiseHeaders(request.getAllHeaders())));
+        log.info("Request: {}", loggableRequestHeaders(request.getAllHeaders(), sdkHeaders));
         if (requestBody != null && request instanceof HttpEntityEnclosingRequest) {
             HttpEntity httpEntity = null;
             
@@ -324,11 +377,24 @@ class ApacheHttpClientTransport implements Transport {
         }
     }
 
-    private void addTelemetryHeader(HttpUriRequest request, String currentRequestId) {
+    /**
+     * Sets the telemetry header, when telemetry is enabled, as a header the SDK set (see {@link #setSdkHeader}).
+     */
+    private void addTelemetryHeader(final HttpUriRequest request, final Set<Header> sdkHeaders, final String currentRequestId) {
         if (configuration.isTelemetryEnabled()) {
-            String telemetryHeader = generateTelemetryHeader(currentRequestId);
-            request.setHeader("cko-sdk-telemetry", telemetryHeader);
+            setSdkHeader(request, sdkHeaders, CKO_SDK_TELEMETRY, generateTelemetryHeader(currentRequestId));
         }
+    }
+
+    /**
+     * Sets a header the SDK writes and records that exact header object, so the request log line writes its value
+     * only while a custom header of the same name has not replaced it.
+     */
+    private static void setSdkHeader(final HttpUriRequest request, final Set<Header> sdkHeaders, final String name,
+                                     final String value) {
+        final Header header = new BasicHeader(name, value);
+        request.setHeader(header);
+        sdkHeaders.add(header);
     }
 
     private String generateTelemetryHeader(String currentRequestId) {
@@ -347,16 +413,43 @@ class ApacheHttpClientTransport implements Transport {
         return telemetryData.get();
     }
 
-    private Response handleException(Exception e, String errorMessage) {
-        log.error(errorMessage, e);
+    /**
+     * Logs a failed request with its fixed message and the class names of the exception and its causes.
+     */
+    private Response handleException(final Exception e, final String errorMessage) {
+        log.error("{} ({})", errorMessage, exceptionClasses(e));
         return Response.builder().statusCode(transportConfiguration.getDefaultHttpStatusCode()).build();
     }
 
-    private Header[] sanitiseHeaders(final Header[] headers) {
-        return Arrays.stream(headers)
-                .filter(it -> !it.getName().equals(AUTHORIZATION))
-                .filter(it -> !it.getName().equalsIgnoreCase("Signature"))
-                .toArray(Header[]::new);
+    /**
+     * The class names of an exception and of up to {@value #MAX_LOGGED_CAUSES} of its causes, escaped as
+     * {@link #escapeForLog(String)} does. Package-private for the tests.
+     */
+    static String exceptionClasses(final Throwable exception) {
+        final StringBuilder classes = new StringBuilder(exception.getClass().getName());
+        Throwable cause = exception.getCause();
+        for (int i = 0; i < MAX_LOGGED_CAUSES && cause != null; i++) {
+            classes.append(", caused by ").append(cause.getClass().getName());
+            cause = cause.getCause();
+        }
+        return escapeForLog(classes.toString());
+    }
+
+    /**
+     * The request headers written to the log, as {@code [Name: value, ...]}: the {@code Authorization} and
+     * {@code Signature} headers are left out (names compared ignoring case), the value of any header other than the
+     * ones the SDK set itself ({@code sdkHeaders}, compared by identity) is replaced by {@value #MASKED_VALUE}, and the
+     * line is escaped as {@link #escapeForLog(String)} does.
+     */
+    private static String loggableRequestHeaders(final Header[] headers, final Set<Header> sdkHeaders) {
+        final List<String> logged = new ArrayList<>(headers.length);
+        for (final Header header : headers) {
+            if (UNLOGGED_REQUEST_HEADERS.stream().anyMatch(header.getName()::equalsIgnoreCase)) {
+                continue;
+            }
+            logged.add(header.getName() + ": " + (sdkHeaders.contains(header) ? header.getValue() : MASKED_VALUE));
+        }
+        return escapeForLog(logged.toString());
     }
 
     /**
@@ -371,7 +464,7 @@ class ApacheHttpClientTransport implements Transport {
         final String[] segments = rawPath.split("/", -1);
         for (int i = 0; i < segments.length; i++) {
             if (holdsAtSign(segments[i])) {
-                segments[i] = "***";
+                segments[i] = MASKED_VALUE;
             }
         }
         return escapeForLog(String.join("/", segments));
@@ -421,14 +514,15 @@ class ApacheHttpClientTransport implements Transport {
 
     /**
      * Percent-encodes the control characters, Unicode format characters and line or paragraph separators of a log
-     * value; any other character, a space included, is kept.
+     * value; any other character, a space included, is kept. Format characters are those the running JDK knows and
+     * those of {@link #FORMAT_CHARACTERS}, so the result does not depend on the Unicode version of the JDK.
      */
     static String escapeForLog(final String value) {
         final StringBuilder escaped = new StringBuilder(value.length());
         value.codePoints().forEach(c -> {
             final int type = Character.getType(c);
             if (Character.isISOControl(c) || type == Character.FORMAT || type == Character.LINE_SEPARATOR
-                    || type == Character.PARAGRAPH_SEPARATOR) {
+                    || type == Character.PARAGRAPH_SEPARATOR || isFormatCharacter(c)) {
                 for (final byte b : new String(Character.toChars(c)).getBytes(StandardCharsets.UTF_8)) {
                     escaped.append('%').append(String.format("%02X", b & 0xFF));
                 }
@@ -437,6 +531,21 @@ class ApacheHttpClientTransport implements Transport {
             }
         });
         return escaped.toString();
+    }
+
+    /**
+     * Whether the code point is in {@link #FORMAT_CHARACTERS}.
+     */
+    private static boolean isFormatCharacter(final int codePoint) {
+        if (codePoint < FORMAT_CHARACTERS[0][0]) {
+            return false;
+        }
+        for (final int[] range : FORMAT_CHARACTERS) {
+            if (codePoint >= range[0] && codePoint <= range[1]) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -464,7 +573,11 @@ class ApacheHttpClientTransport implements Transport {
         }
     }
 
-    private HttpUriRequest buildRequest(final ClientOperation clientOperation, final String path, final Map<String, String> queryParams, final String idempotencyKey) {
+    /**
+     * Builds the request for the operation, path and query; the headers are set when it is sent
+     * ({@code performCall}).
+     */
+    private HttpUriRequest buildRequest(final ClientOperation clientOperation, final String path, final Map<String, String> queryParams) {
         final HttpUriRequest request;
         switch (clientOperation) {
             case GET:
@@ -495,9 +608,6 @@ class ApacheHttpClientTransport implements Transport {
                 break;
             default:
                 throw new UnsupportedOperationException("Unsupported HTTP Method: " + clientOperation);
-        }
-        if (idempotencyKey != null) {
-            request.setHeader(CKO_IDEMPOTENCY_KEY, idempotencyKey);
         }
         return request;
     }
