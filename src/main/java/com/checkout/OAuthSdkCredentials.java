@@ -24,7 +24,6 @@ import org.apache.http.util.EntityUtils;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.net.URI;
-import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Collections;
@@ -72,6 +71,11 @@ final class OAuthSdkCredentials extends SdkCredentials {
      * after it is aborted by the next caller that needs a token.
      */
     private static final long TOKEN_REQUEST_DEADLINE_MILLIS = 60_000;
+
+    /**
+     * The longest token lifetime accepted, in seconds: one year (365 days).
+     */
+    private static final long MAX_EXPIRES_IN_SECONDS = 31_536_000L;
 
     /**
      * Aborts the token requests that reach their deadline. At most one daemon thread, shared by every instance, which
@@ -371,8 +375,7 @@ final class OAuthSdkCredentials extends SdkCredentials {
                     : expirationDate(oAuthServiceResponse.expiresIn);
             if (oAuthServiceResponse == null
                     || oAuthServiceResponse.error != null
-                    || oAuthServiceResponse.accessToken == null
-                    || oAuthServiceResponse.accessToken.isEmpty()
+                    || !isVisibleAscii(oAuthServiceResponse.accessToken)
                     || expirationDate == null) {
                 throw new CheckoutAuthorizationException(INVALID_TOKEN_RESPONSE);
             }
@@ -461,18 +464,31 @@ final class OAuthSdkCredentials extends SdkCredentials {
     }
 
     /**
+     * Whether the access token is one or more visible ASCII characters (%x21-7E): no space, control, non-ASCII or
+     * Unicode format character, so it is sent unchanged as one {@code Authorization} header value.
+     */
+    private static boolean isVisibleAscii(final String accessToken) {
+        if (accessToken == null || accessToken.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < accessToken.length(); i++) {
+            final char c = accessToken.charAt(i);
+            if (c < 0x21 || c > 0x7E) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * The expiration date of a token that lasts {@code expiresIn} seconds from now, or {@code null} when the value
-     * is missing, not positive or too large for a date.
+     * is missing, not positive or over {@value #MAX_EXPIRES_IN_SECONDS} seconds (one year).
      */
     private static LocalDateTime expirationDate(final Long expiresIn) {
-        if (expiresIn == null || expiresIn <= 0) {
+        if (expiresIn == null || expiresIn <= 0 || expiresIn > MAX_EXPIRES_IN_SECONDS) {
             return null;
         }
-        try {
-            return now().plusSeconds(expiresIn);
-        } catch (final DateTimeException | ArithmeticException e) {
-            return null;
-        }
+        return now().plusSeconds(expiresIn);
     }
 
     /**
