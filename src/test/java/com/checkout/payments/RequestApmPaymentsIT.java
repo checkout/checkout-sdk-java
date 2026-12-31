@@ -271,7 +271,7 @@ class RequestApmPaymentsIT extends AbstractPaymentsTestIT {
     @Test
     void shouldMakeBizumPayment() throws ExecutionException, InterruptedException {
         final PaymentRequest paymentRequest = createBizumPaymentRequest();
-        checkErrorItem(() -> paymentsClient.requestPayment(paymentRequest), APM_SERVICE_UNAVAILABLE);
+        checkErrorItem(() -> paymentsClient.requestPayment(paymentRequest), PROCESSING_PROFILE_ID_REQUIRED);
     }
 
     @Test
@@ -479,7 +479,7 @@ class RequestApmPaymentsIT extends AbstractPaymentsTestIT {
     @Test
     void shouldMakeBizumPaymentSync() {
         final PaymentRequest paymentRequest = createBizumPaymentRequest();
-        checkErrorItemSync(() -> paymentsClient.requestPaymentSync(paymentRequest), APM_SERVICE_UNAVAILABLE);
+        checkErrorItemSync(() -> paymentsClient.requestPaymentSync(paymentRequest), PROCESSING_PROFILE_ID_REQUIRED);
     }
 
     @Test

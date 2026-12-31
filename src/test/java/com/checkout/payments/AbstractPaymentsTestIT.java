@@ -31,6 +31,7 @@ public abstract class AbstractPaymentsTestIT extends SandboxTestFixture {
     protected final PaymentsClient paymentsClient;
     public static final String PAYEE_NOT_ONBOARDED = "payee_not_onboarded";
     public static final String APM_SERVICE_UNAVAILABLE = "apm_service_unavailable";
+    public static final String PROCESSING_PROFILE_ID_REQUIRED = "processing_profile_id_required";
     public static final String PAYMENT_METHOD_NOT_SUPPORTED = "payment_method_not_supported";
     public static final String APM_CURRENCY_NOT_SUPPORTED = "currency_not_supported";
     public static final String MERCHANT_CATEGORY_CODE_REQUIRED = "merchant_category_code_required";
